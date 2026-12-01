@@ -1,0 +1,25 @@
+# Virtual machine images, firmware vars, and UTM bundles
+*.qcow2
+*.img
+*.raw
+*.iso
+*.fd
+*.utm/
+
+# Apple signing artifacts, IPAs, and provisioning profiles
+*.ipa
+*.mobileprovision
+*.p12
+*.cer
+*.pem
+*.der
+build/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+
+# Local environment / temporary signing workspaces
+.env
+.env.*
+tmp/
+.DS_Store
