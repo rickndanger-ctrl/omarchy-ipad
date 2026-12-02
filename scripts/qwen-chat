@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Interactive terminal client for a local or Tailscale OpenAI-compatible LLM server."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import readline  # noqa: F401 - enables line editing and history in input()
+import sys
+import urllib.error
+import urllib.request
+
+CONFIG_DIR = Path.home() / ".config" / "omarchy-ipad"
+CLUSTER_URL_FILE = CONFIG_DIR / "cluster-url"
+CLUSTER_MODEL_FILE = CONFIG_DIR / "cluster-model"
+EXAMPLE_URL = "http://100.x.y.z:11434"
+DEFAULT_SYSTEM_PROMPT = "You are a concise, helpful assistant running on the user's Studio Cluster."
+
+
+def normalize_base_url(raw_url: str) -> str:
+    """Normalize a user-provided endpoint URL to a scheme://host[:port] base."""
+    url = raw_url.strip().rstrip("/")
+    if url.endswith("/v1"):
+        url = url[:-3].rstrip("/")
+    return url
+
+
+def read_saved_text(path: Path) -> str:
+    """Return stripped text from path if it exists, else empty string."""
+    if not path.is_file():
+        return ""
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return ""
+
+
+def save_text(path: Path, value: str) -> None:
+    """Persist a single-line config value under ~/.config/omarchy-ipad."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"{value.strip()}\n", encoding="utf-8")
+
+
+def resolve_base_url(cli_url: str | None) -> str:
+    """Resolve endpoint URL from CLI flag, environment variable, or config file."""
+    for candidate in (
+        cli_url,
+        os.environ.get("OMARCHY_CLUSTER_URL"),
+        os.environ.get("QWEN_CLUSTER_URL"),
+        read_saved_text(CLUSTER_URL_FILE),
+    ):
+        if candidate and candidate.strip():
+            return normalize_base_url(candidate)
+    return ""
+
+
+def fetch_models(base_url: str, timeout: float = 5.0) -> list[str]:
+    """Query /v1/models on the OpenAI-compatible endpoint and return model IDs."""
+    req = urllib.request.Request(
+        f"{base_url}/v1/models",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    models: list[str] = []
+    for item in payload.get("data", []):
+        model_id = item.get("id")
+        if isinstance(model_id, str) and model_id:
+            models.append(model_id)
+    return models
+
+
+def choose_default_model(models: list[str], preferred: str) -> str:
+    """Pick preferred model, else a Qwen model if available, else the first listed model."""
+    if preferred:
+        return preferred
+    for model_id in models:
+        if "qwen" in model_id.lower():
+            return model_id
+    return models[0] if models else "qwen"
+
+
+def stream_completion(
+    base_url: str,
+    model: str,
+    messages: list[dict[str, str]],
+    timeout: float = 120.0,
+) -> str:
+    """Send a streaming chat completion request and print tokens as they arrive."""
+    body = json.dumps(
+        {
+            "model": model,
+            "messages": messages,
+            "stream": True,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/v1/chat/completions",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        },
+        method="POST",
+    )
+
+    chunks: list[str] = []
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line or not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                event = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            choices = event.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            token = delta.get("content")
+            if not token and "message" in choices[0]:
+                token = choices[0]["message"].get("content")
+            if token:
+                sys.stdout.write(token)
+                sys.stdout.flush()
+                chunks.append(token)
+    return "".join(chunks)
+
+
+def print_help() -> None:
+    """Print available interactive slash commands."""
+    print(
+        "\nCommands:\n"
+        "  /help            Show this help\n"
+        "  /clear           Reset conversation history\n"
+        "  /model [id]      Show/list models or switch active model\n"
+        "  /url [endpoint]  Show or save cluster URL (~/.config/omarchy-ipad/cluster-url)\n"
+        "  /system <text>   Update system prompt\n"
+        "  /exit            Quit\n"
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Chat with a Studio Cluster OpenAI-compatible LLM endpoint."
+    )
+    parser.add_argument("--url", help=f"Base endpoint URL (e.g. {EXAMPLE_URL})")
+    parser.add_argument("--model", help="Model ID to use (auto-detected if omitted)")
+    parser.add_argument("--system", default=DEFAULT_SYSTEM_PROMPT, help="System prompt")
+    args = parser.parse_args()
+
+    base_url = resolve_base_url(args.url)
+    if not base_url:
+        print(
+            f"No cluster URL configured.\n"
+            f"Save your endpoint (for example {EXAMPLE_URL}) to:\n"
+            f"  {CLUSTER_URL_FILE}",
+            file=sys.stderr,
+        )
+        return 1
+
+    preferred_model = (
+        args.model
+        or os.environ.get("OMARCHY_CLUSTER_MODEL", "")
+        or read_saved_text(CLUSTER_MODEL_FILE)
+    )
+
+    models: list[str] = []
+    try:
+        models = fetch_models(base_url)
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        print(f"Unable to reach {base_url}/v1/models: {exc}", file=sys.stderr)
+        return 1
+
+    active_model = choose_default_model(models, preferred_model)
+    system_prompt = args.system
+    history: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+
+    print("\n  Omarchy iPad Edition — Studio Cluster Chat")
+    print("  ──────────────────────────────────────────")
+    print(f"  Endpoint : {base_url}")
+    print(f"  Model    : {active_model}")
+    print("  Commands : /help  /model  /url  /clear  /exit\n")
+
+    while True:
+        try:
+            prompt = input("you> ").strip()
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            print()
+            continue
+
+        if not prompt:
+            continue
+
+        if prompt.startswith("/"):
+            parts = prompt.split(maxsplit=1)
+            cmd = parts[0].lower()
+            arg = parts[1].strip() if len(parts) > 1 else ""
+
+            if cmd in ("/exit", "/quit", "/q"):
+                break
+            if cmd == "/help":
+                print_help()
+                continue
+            if cmd == "/clear":
+                history = [{"role": "system", "content": system_prompt}]
+                print("History cleared.\n")
+                continue
+            if cmd == "/system":
+                if not arg:
+                    print(f"System prompt: {system_prompt}\n")
+                else:
+                    system_prompt = arg
+                    history = [{"role": "system", "content": system_prompt}]
+                    print("System prompt updated and history cleared.\n")
+                continue
+            if cmd == "/model":
+                if arg:
+                    active_model = arg
+                    save_text(CLUSTER_MODEL_FILE, active_model)
+                    print(f"Switched model to: {active_model}\n")
+                else:
+                    try:
+                        models = fetch_models(base_url)
+                    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                        print(f"Failed to list models: {exc}\n")
+                        continue
+                    print("Available models:")
+                    for m in models:
+                        marker = "*" if m == active_model else " "
+                        print(f"  {marker} {m}")
+                    print()
+                continue
+            if cmd == "/url":
+                if not arg:
+                    print(f"Endpoint: {base_url} ({CLUSTER_URL_FILE})\n")
+                else:
+                    new_url = normalize_base_url(arg)
+                    save_text(CLUSTER_URL_FILE, new_url)
+                    base_url = new_url
+                    try:
+                        models = fetch_models(base_url)
+                        active_model = choose_default_model(models, "")
+                        print(f"Saved {base_url}; active model: {active_model}\n")
+                    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                        print(f"Saved {base_url}, but probe failed: {exc}\n")
+                continue
+
+            print(f"Unknown command: {cmd} (try /help)\n")
+            continue
+
+        history.append({"role": "user", "content": prompt})
+        sys.stdout.write("qwen> ")
+        sys.stdout.flush()
+        try:
+            reply = stream_completion(base_url, active_model, history)
+        except KeyboardInterrupt:
+            print("\n[interrupted]\n")
+            history.pop()
+            continue
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+            print(f"\n[request failed: {exc}]\n")
+            history.pop()
+            continue
+
+        print("\n")
+        if reply:
+            history.append({"role": "assistant", "content": reply})
+        else:
+            history.pop()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

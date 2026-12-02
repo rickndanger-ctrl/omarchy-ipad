@@ -1,7 +1,8 @@
 {
   // Omarchy iPad Edition menu extensions
   "ipad": {"icon":"","label":"iPad"},
-  "ipad.agents": {"icon":"󰚩","label":"AI Agents & Web Apps","description":"Gemini, Claude, Codex, Desktop Web Apps & Tailscale","action":"foot --app-id=omarchy-ipad-float -e /usr/local/bin/omarchy-ipad-agents"},
+  "ipad.qwen": {"icon":"󰚩","label":"Qwen 35B (Studio Cluster)","description":"Chat with a local or Tailscale OpenAI-compatible LLM","action":"/usr/local/bin/omarchy-ipad-qwen"},
+  "ipad.agents": {"icon":"󰚩","label":"AI Agents & Web Apps","description":"Qwen 35B, Gemini, Claude, Codex, Web Apps & Tailscale","action":"foot --app-id=omarchy-ipad-float -e /usr/local/bin/omarchy-ipad-agents"},
   "ipad.record": {"icon":"󰑋","label":"Toggle Screen Recording","description":"Start or stop fullscreen screen recording","action":"/usr/local/bin/omarchy-ipad-record"},
   "ipad.display": {"icon":"󰍹","label":"Display Fit"},
   "ipad.display.auto": {"icon":"󰍹","label":"Fit iPad Window (Auto)","action":"hyprctl keyword monitor Virtual-1,preferred,auto,1"},

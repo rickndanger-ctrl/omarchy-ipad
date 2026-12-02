@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Name=Qwen 35B
+Comment=Studio Cluster LLM Chat (Local / Tailscale)
+Exec=/usr/local/bin/omarchy-ipad-qwen
+StartupWMClass=omarchy-ipad-qwen
+Terminal=false
+Type=Application
+Icon=omarchy-agent
+Categories=Utility;Development;
+StartupNotify=true

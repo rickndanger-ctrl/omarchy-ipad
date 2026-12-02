@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 01-tune-guest.sh — Idempotent guest tuning for Omarchy iPad Edition (v3) inside UTM
+# 01-tune-guest.sh — Idempotent guest tuning for Omarchy iPad Edition (v4) inside UTM
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,8 +75,8 @@ run_as_user() {
   fi
 }
 
-echo "==> [1/10] Installing VM guest agents & PipeWire audio stack..."
-PKGS=(spice-vdagent qemu-guest-agent tailscale pipewire pipewire-pulse wireplumber)
+echo "==> [1/10] Installing VM guest agents, zram-generator & PipeWire audio stack..."
+PKGS=(spice-vdagent qemu-guest-agent tailscale pipewire pipewire-pulse wireplumber zram-generator)
 if [[ "$WITH_AGENTS" -eq 1 ]]; then
   PKGS+=(npm)
 fi
@@ -157,7 +157,7 @@ if [[ "$SLIM" -eq 1 ]]; then
 
   ORPHANS="$(pacman -Qdtq || true)"
   if [[ -n "$ORPHANS" ]]; then
-    PROTECTED_RE="^(wf-recorder|gpu-screen-recorder|ffmpeg|omacut|omaview|omawrite|omacalc|folio|spice-vdagent|qemu-guest-agent|tailscale|npm|nodejs|bluez-libs|google-chrome|hyprland|quickshell|pipewire|pipewire-pulse|wireplumber|grim|slurp|foot|claude|codex|gemini)$"
+    PROTECTED_RE="^(wf-recorder|gpu-screen-recorder|ffmpeg|omacut|omaview|omawrite|omacalc|folio|spice-vdagent|qemu-guest-agent|tailscale|npm|nodejs|bluez-libs|google-chrome|hyprland|quickshell|pipewire|pipewire-pulse|wireplumber|zram-generator|grim|slurp|foot|claude|codex|gemini)$"
     SAFE_ORPHANS=()
     for o in $ORPHANS; do
       if ! echo "$o" | grep -qE "$PROTECTED_RE"; then
@@ -225,7 +225,7 @@ else
   echo "==> [3/10] Skipping AI CLIs & web apps (pass --with-agents to install)"
 fi
 
-echo "==> [4/10] Configuring VirtIO I/O scheduler (none)..."
+echo "==> [4/10] Configuring VirtIO I/O scheduler (none) & btrfs (compress=lzo,commit=120)..."
 $SUDO mkdir -p /etc/udev/rules.d
 $SUDO tee /etc/udev/rules.d/60-virtio-scheduler.rules >/dev/null <<'EOF'
 ACTION=="add|change", KERNEL=="vd[a-z]", ATTR{queue/scheduler}="none"
@@ -233,23 +233,77 @@ EOF
 $SUDO udevadm control --reload-rules || true
 $SUDO udevadm trigger --subsystem-match=block || true
 
-echo "==> [5/10] Configuring VM sysctl parameters..."
+if [[ -f /etc/fstab ]]; then
+  if [[ ! -f /etc/fstab.orig ]]; then
+    $SUDO cp -a /etc/fstab /etc/fstab.orig
+  fi
+  $SUDO python3 - /etc/fstab <<'PYFSTAB'
+import sys
+
+fstab_path = sys.argv[1]
+with open(fstab_path, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+
+out = []
+changed = False
+for line in lines:
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        out.append(line)
+        continue
+    parts = line.split()
+    if len(parts) >= 4 and parts[2] == "btrfs":
+        opts = [
+            o for o in parts[3].split(",")
+            if not o.startswith("compress=") and not o.startswith("commit=")
+        ]
+        opts.extend(["compress=lzo", "commit=120"])
+        new_opts = ",".join(opts)
+        if new_opts != parts[3]:
+            parts[3] = new_opts
+            changed = True
+            line = "\t".join(parts) + "\n"
+    out.append(line)
+
+if changed:
+    with open(fstab_path, "w", encoding="utf-8") as f:
+        f.writelines(out)
+PYFSTAB
+  while read -r mp; do
+    [[ -n "$mp" ]] && $SUDO mount -o remount,compress=lzo,commit=120 "$mp" >/dev/null 2>&1 || true
+  done < <(findmnt -rn -t btrfs -o TARGET 2>/dev/null || true)
+fi
+
+echo "==> [5/10] Configuring lz4 ZRAM swap & VM sysctl parameters..."
+$SUDO mkdir -p /etc/systemd
+$SUDO tee /etc/systemd/zram-generator.conf >/dev/null <<'EOF'
+[zram0]
+zram-size = ram / 2
+compression-algorithm = lz4
+EOF
+$SUDO systemctl unmask dev-zram0.swap systemd-zram-setup@zram0.service >/dev/null 2>&1 || true
+$SUDO systemctl daemon-reload >/dev/null 2>&1 || true
+$SUDO systemctl start systemd-zram-setup@zram0.service >/dev/null 2>&1 || true
+
 $SUDO mkdir -p /etc/sysctl.d
 $SUDO tee /etc/sysctl.d/99-ipad-vm.conf >/dev/null <<'EOF'
-vm.swappiness=10
+vm.swappiness=100
+vm.page-cluster=0
+vm.vfs_cache_pressure=50
+vm.watermark_boost_factor=0
 vm.dirty_writeback_centisecs=1500
 vm.dirty_ratio=20
 EOF
 
 if [[ -f /etc/sysctl.d/zz-omarchy-low-memory.conf ]]; then
-  $SUDO sed -i -E 's/^(vm\.swappiness=)/# \1 (overridden by 99-ipad-vm.conf) /' /etc/sysctl.d/zz-omarchy-low-memory.conf
+  $SUDO sed -i -E 's/^(vm\.(swappiness|page-cluster|vfs_cache_pressure|watermark_boost_factor)=)/# \1 (overridden by 99-ipad-vm.conf) /' /etc/sysctl.d/zz-omarchy-low-memory.conf
 fi
 if [[ -f /etc/sysctl.d/99-omarchy-sysctl.conf ]]; then
-  $SUDO sed -i -E 's/^(vm\.(swappiness|dirty_writeback_centisecs|dirty_ratio)=)/# \1 (overridden by 99-ipad-vm.conf) /' /etc/sysctl.d/99-omarchy-sysctl.conf
+  $SUDO sed -i -E 's/^(vm\.(swappiness|page-cluster|vfs_cache_pressure|watermark_boost_factor|dirty_writeback_centisecs|dirty_ratio)=)/# \1 (overridden by 99-ipad-vm.conf) /' /etc/sysctl.d/99-omarchy-sysctl.conf
 fi
 $SUDO sysctl --system >/dev/null 2>&1 || true
 
-echo "==> [6/10] Masking unnecessary bare-metal / laptop services..."
+echo "==> [6/10] Masking unnecessary bare-metal / laptop services & background timers..."
 MASK_UNITS=(
   plymouth-start.service
   plymouth-quit.service
@@ -269,13 +323,15 @@ MASK_UNITS=(
   ModemManager.service
   systemd-rfkill.service
   systemd-rfkill.socket
+  plocate-updatedb.timer
+  man-db.timer
 )
 for unit in "${MASK_UNITS[@]}"; do
   $SUDO systemctl mask "$unit" >/dev/null 2>&1 || true
 done
-$SUDO systemctl disable --now snapper-cleanup.timer snapper-timeline.timer >/dev/null 2>&1 || true
+$SUDO systemctl disable --now snapper-cleanup.timer snapper-timeline.timer plocate-updatedb.timer man-db.timer >/dev/null 2>&1 || true
 
-echo "==> [7/10] Enabling socket-activated PipeWire + WirePlumber (virtio-sound-pci)..."
+echo "==> [7/10] Enabling socket-activated PipeWire + WirePlumber & masking xdg-document-portal..."
 USER_SYS_DIR="$TARGET_HOME/.config/systemd/user"
 for unit in pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service; do
   if [[ -L "$USER_SYS_DIR/$unit" ]]; then
@@ -286,18 +342,21 @@ $SUDO mkdir -p "$USER_SYS_DIR/sockets.target.wants" "$USER_SYS_DIR/pipewire.serv
 [[ -f /usr/lib/systemd/user/pipewire.socket ]] && $SUDO ln -sf /usr/lib/systemd/user/pipewire.socket "$USER_SYS_DIR/sockets.target.wants/pipewire.socket"
 [[ -f /usr/lib/systemd/user/pipewire-pulse.socket ]] && $SUDO ln -sf /usr/lib/systemd/user/pipewire-pulse.socket "$USER_SYS_DIR/sockets.target.wants/pipewire-pulse.socket"
 [[ -f /usr/lib/systemd/user/wireplumber.service ]] && $SUDO ln -sf /usr/lib/systemd/user/wireplumber.service "$USER_SYS_DIR/pipewire.service.wants/wireplumber.service"
+$SUDO ln -sf /dev/null "$USER_SYS_DIR/xdg-document-portal.service"
 $SUDO chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config/systemd"
 
 if [[ -S "/run/user/$TARGET_UID/bus" ]]; then
   run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user daemon-reload || true
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user mask xdg-document-portal.service >/dev/null 2>&1 || true
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user stop xdg-document-portal.service >/dev/null 2>&1 || true
   run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user unmask pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
   run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user enable --now pipewire.socket pipewire-pulse.socket >/dev/null 2>&1 || true
   run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user enable wireplumber.service >/dev/null 2>&1 || true
   run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user start pipewire.service wireplumber.service pipewire-pulse.service >/dev/null 2>&1 || true
 fi
 
-echo "==> [8/10] Installing iPad helper scripts into /usr/local/bin..."
-for helper in omarchy-ipad-agents omarchy-ipad-record; do
+echo "==> [8/10] Installing iPad helper scripts & Qwen35B.desktop..."
+for helper in omarchy-ipad-agents omarchy-ipad-record omarchy-ipad-qwen omarchy-ipad-qwen-runner qwen-chat; do
   if [[ -f "$SCRIPT_DIR/$helper" ]]; then
     $SUDO install -m 755 "$SCRIPT_DIR/$helper" "/usr/local/bin/$helper"
   else
@@ -305,7 +364,15 @@ for helper in omarchy-ipad-agents omarchy-ipad-record; do
   fi
 done
 
-echo "==> [9/10] Installing Hyprland, menu, bar/dock, Chrome flags & welcome cards..."
+APP_DIR="$TARGET_HOME/.local/share/applications"
+$SUDO mkdir -p "$APP_DIR" "$TARGET_HOME/.config/omarchy-ipad"
+if [[ -f "$CONFIG_DIR/Qwen35B.desktop" ]]; then
+  $SUDO install -m 644 "$CONFIG_DIR/Qwen35B.desktop" "$APP_DIR/Qwen35B.desktop"
+  $SUDO chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local" "$TARGET_HOME/.config/omarchy-ipad"
+  run_as_user update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
+fi
+
+echo "==> [9/10] Installing Hyprland, menu, bar/dock, Chrome flags, screensaver guard & welcome cards..."
 # 9a. Hyprland Lua config
 if [[ -f "$HYPR_LUA_SRC" ]]; then
   HYPR_DIR="$TARGET_HOME/.config/hypr"
@@ -357,13 +424,90 @@ with open(shell_path, "w") as f:
 PYJSON
 fi
 
-# 9d. Low-RAM VirGL flags for Chrome & Chromium web apps
+# 9d. Disable idle screensaver.py when idleTimersEnabled is false in shell.json
+if [[ -f "$SHELL_JSON" ]]; then
+  IDLE_DISABLED="$($SUDO python3 - "$SHELL_JSON" <<'PYIDLE'
+import json, sys
+
+def find_idle_timers(obj):
+    if isinstance(obj, dict):
+        if "idleTimersEnabled" in obj:
+            return obj["idleTimersEnabled"]
+        for v in obj.values():
+            res = find_idle_timers(v)
+            if res is not None:
+                return res
+    elif isinstance(obj, list):
+        for v in obj:
+            res = find_idle_timers(v)
+            if res is not None:
+                return res
+    return None
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        data = json.load(f)
+    print("1" if find_idle_timers(data) is False else "0")
+except Exception:
+    print("0")
+PYIDLE
+)"
+  if [[ "$IDLE_DISABLED" == "1" ]]; then
+    pkill -f screensaver.py >/dev/null 2>&1 || true
+    while IFS= read -r ss_path; do
+      [[ -f "$ss_path" ]] || continue
+      if [[ ! -f "${ss_path}.orig" ]]; then
+        $SUDO cp -a "$ss_path" "${ss_path}.orig"
+      fi
+      $SUDO python3 - "$ss_path" "$SHELL_JSON" <<'PYPATCH'
+import sys
+
+ss_path, shell_path = sys.argv[1], sys.argv[2]
+marker = "# OMARCHY_IPAD_IDLE_GUARD"
+with open(ss_path, "r", encoding="utf-8") as f:
+    src = f.read()
+
+if marker in src:
+    sys.exit(0)
+
+guard = f"""{marker}
+import json as _oip_json, os as _oip_os, sys as _oip_sys
+def _oip_idle_timers_disabled(_obj):
+    if isinstance(_obj, dict):
+        if "idleTimersEnabled" in _obj:
+            return _obj["idleTimersEnabled"] is False
+        return any(_oip_idle_timers_disabled(v) for v in _obj.values())
+    if isinstance(_obj, list):
+        return any(_oip_idle_timers_disabled(v) for v in _obj)
+    return False
+try:
+    _oip_cfg_path = _oip_os.path.expanduser("~/.config/omarchy/shell.json")
+    if not _oip_os.path.exists(_oip_cfg_path):
+        _oip_cfg_path = {shell_path!r}
+    with open(_oip_cfg_path, "r", encoding="utf-8") as _oip_f:
+        if _oip_idle_timers_disabled(_oip_json.load(_oip_f)):
+            _oip_sys.exit(0)
+except Exception:
+    pass
+"""
+
+lines = src.splitlines(keepends=True)
+insert_at = 1 if lines and lines[0].startswith("#!") else 0
+new_src = "".join(lines[:insert_at]) + guard + "".join(lines[insert_at:])
+with open(ss_path, "w", encoding="utf-8") as f:
+    f.write(new_src)
+PYPATCH
+    done < <(find /usr/share/omarchy /usr/lib/omarchy "$TARGET_HOME/.config/omarchy" -name "screensaver.py" 2>/dev/null || true)
+  fi
+fi
+
+# 9e. Low-RAM VirGL flags for Chrome & Chromium web apps
 if [[ -f "$CONFIG_DIR/chrome-flags.conf" ]]; then
   $SUDO cp "$CONFIG_DIR/chrome-flags.conf" "$TARGET_HOME/.config/chrome-flags.conf"
   $SUDO cp "$CONFIG_DIR/chrome-flags.conf" "$TARGET_HOME/.config/chromium-flags.conf"
 fi
 
-# 9e. Omarchy iPad Edition welcome cards in notifications/live.json
+# 9f. Omarchy iPad Edition welcome cards in notifications/live.json
 LIVE_JSON="$TARGET_HOME/.local/state/omarchy/notifications/live.json"
 if [[ -f "$LIVE_JSON" ]]; then
   $SUDO python3 - "$LIVE_JSON" <<'PYNOTIF'
@@ -379,7 +523,7 @@ if isinstance(items, list):
         items[0]["body"] = "Option + Space for Menu \u00b7 Option + Return for Terminal\nOption + A for AI Agents \u00b7 Option + R to Record Screen"
     if len(items) >= 2 and isinstance(items[1], dict):
         items[1]["summary"] = "AI Agents Ready"
-        items[1]["body"] = "Claude Code, Codex, and Gemini CLI are pre-installed.\nPress Option + A or run claude / codex / gemini."
+        items[1]["body"] = "Qwen 35B, Claude Code, Codex, and Gemini CLI are ready.\nPress Option + A or click Qwen 35B in the dock."
         items[1]["execArgv"] = "[\"foot\",\"--app-id=omarchy-ipad-float\",\"-e\",\"/usr/local/bin/omarchy-ipad-agents\"]"
     with open(p, "w") as f:
         json.dump(items, f, separators=(",", ":"))

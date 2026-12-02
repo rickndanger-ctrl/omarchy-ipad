@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 02-package-utm.sh — Package a tuned QCOW2 disk + EFI vars into an Omarchy iPad Edition (v3) UTM bundle
+# 02-package-utm.sh — Package a tuned QCOW2 disk + EFI vars into an Omarchy iPad Edition (v4) UTM bundle
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

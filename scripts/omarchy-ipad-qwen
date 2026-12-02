@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# omarchy-ipad-qwen — Launch Studio Cluster Qwen chat inside foot (or inline if no Wayland display)
+set -euo pipefail
+
+if [[ "${1:-}" == "--inline" || -z "${WAYLAND_DISPLAY:-}" ]]; then
+  exec /usr/local/bin/omarchy-ipad-qwen-runner "$@"
+fi
+
+exec setsid -f foot --app-id=omarchy-ipad-qwen -W 96x32 -e /usr/local/bin/omarchy-ipad-qwen-runner "$@" >/dev/null 2>&1

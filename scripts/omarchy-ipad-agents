@@ -15,6 +15,7 @@ while true; do
   printf '\n'
   printf '  Omarchy iPad Edition — AI & Tools\n'
   printf '  ─────────────────────────────────────────────\n'
+  printf '  [0]  Qwen 35B            (Studio Cluster)\n'
   printf '  [1]  Gemini CLI          (gemini)\n'
   printf '  [2]  Claude Code         (claude)\n'
   printf '  [3]  Codex CLI           (codex)\n'
@@ -25,11 +26,12 @@ while true; do
   printf '  [8]  New Shell           (zsh)\n'
   printf '  [q]  Close\n'
   printf '\n'
-  printf '  Select [1-8, q]: '
+  printf '  Select [0-8, q]: '
   read -rsn1 choice
   printf '%s\n' "$choice"
 
   case "$choice" in
+    0) exec /usr/local/bin/omarchy-ipad-qwen-runner ;;
     1) exec gemini ;;
     2) exec claude ;;
     3) exec codex ;;

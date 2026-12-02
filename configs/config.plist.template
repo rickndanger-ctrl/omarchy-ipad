@@ -43,7 +43,7 @@
 		<key>IconCustom</key>
 		<false/>
 		<key>Name</key>
-		<string>__VM_NAME__</string>
+		<string>Omarchy iPad Edition</string>
 		<key>UUID</key>
 		<string>__VM_UUID__</string>
 	</dict>
@@ -76,7 +76,9 @@
 		<key>AdditionalArguments</key>
 		<array>
 			<string>-cpu</string>
-			<string>max,pauth=off</string>
+			<string>max,pauth=off,sve=off,sme=off,lpa2=off</string>
+			<string>-global</string>
+			<string>virtio-blk-pci.num-queues=4</string>
 		</array>
 		<key>BalloonDevice</key>
 		<false/>

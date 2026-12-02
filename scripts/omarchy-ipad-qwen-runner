@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# omarchy-ipad-qwen-runner — Validate/configure ~/.config/omarchy-ipad/cluster-url and launch qwen-chat
+set -euo pipefail
+
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-ipad"
+URL_FILE="$CONFIG_DIR/cluster-url"
+EXAMPLE_URL="http://100.x.y.z:11434"
+
+read_cluster_url() {
+  if [[ -n "${OMARCHY_CLUSTER_URL:-}" ]]; then
+    printf '%s\n' "${OMARCHY_CLUSTER_URL%/}"
+    return 0
+  fi
+  if [[ -f "$URL_FILE" ]]; then
+    awk 'NF && $1 !~ /^#/ {gsub(/\/+$/, "", $1); print $1; exit}' "$URL_FILE"
+  fi
+}
+
+prompt_for_url() {
+  mkdir -p "$CONFIG_DIR"
+  printf '\n'
+  printf '  Studio Cluster Endpoint Setup\n'
+  printf '  ─────────────────────────────────────────────\n'
+  printf '  Enter your OpenAI-compatible server URL (llama-server, Ollama, vLLM, MLX).\n'
+  printf '  Example: %s\n\n' "$EXAMPLE_URL"
+  printf '  Cluster URL (blank to cancel): '
+  read -r new_url || true
+  new_url="${new_url// /}"
+  new_url="${new_url%/}"
+  if [[ -z "$new_url" ]]; then
+    return 1
+  fi
+  if [[ ! "$new_url" =~ ^https?:// ]]; then
+    new_url="http://${new_url}"
+  fi
+  printf '%s\n' "$new_url" > "$URL_FILE"
+  printf '  Saved to %s\n\n' "$URL_FILE"
+  return 0
+}
+
+if [[ "${1:-}" == "--set-url" ]]; then
+  prompt_for_url || exit 0
+fi
+
+while true; do
+  CLUSTER_URL="$(read_cluster_url || true)"
+  if [[ -z "$CLUSTER_URL" ]]; then
+    if ! prompt_for_url; then
+      exit 0
+    fi
+    CLUSTER_URL="$(read_cluster_url || true)"
+  fi
+
+  PROBE_URL="${CLUSTER_URL%/v1}/v1/models"
+  if curl -fsS --max-time 3 "$PROBE_URL" >/dev/null 2>&1; then
+    exec /usr/local/bin/qwen-chat --url "$CLUSTER_URL"
+  fi
+
+  clear
+  printf '\n'
+  printf '  Studio Cluster Unreachable\n'
+  printf '  ─────────────────────────────────────────────\n'
+  printf '  Endpoint : %s\n' "$CLUSTER_URL"
+  printf '  Config   : %s\n\n' "$URL_FILE"
+  if command -v systemctl >/dev/null 2>&1; then
+    if systemctl is-active --quiet tailscaled 2>/dev/null; then
+      printf '  Tailscale: active\n\n'
+    else
+      printf '  Tailscale: off (start Tailscale if your cluster is on a tailnet)\n\n'
+    fi
+  fi
+  printf '  [r] Retry   [t] Start Tailscale   [u] Change URL   [q] Quit: '
+  read -rsn1 action || true
+  printf '%s\n' "${action:-}"
+  case "${action:-q}" in
+    r|R) continue ;;
+    t|T)
+      sudo systemctl start tailscaled || true
+      sudo tailscale up || true
+      ;;
+    u|U)
+      prompt_for_url || true
+      ;;
+    q|Q|$'\e')
+      exit 0
+      ;;
+  esac
+done
