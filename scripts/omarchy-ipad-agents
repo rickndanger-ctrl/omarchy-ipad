@@ -1,0 +1,65 @@
+#!/bin/bash
+set -u
+
+ts_state="off"
+if systemctl is-active --quiet tailscaled 2>/dev/null && [[ -S /run/tailscale/tailscaled.sock ]]; then
+  if timeout 0.5 tailscale status >/dev/null 2>&1; then
+    ts_state="connected"
+  else
+    ts_state="ready (logged out)"
+  fi
+fi
+
+while true; do
+  clear
+  printf '\n'
+  printf '  Omarchy iPad Edition — AI & Tools\n'
+  printf '  ─────────────────────────────────────────────\n'
+  printf '  [1]  Gemini CLI          (gemini)\n'
+  printf '  [2]  Claude Code         (claude)\n'
+  printf '  [3]  Codex CLI           (codex)\n'
+  printf '  [4]  Desktop Gemini      (gemini.google.com)\n'
+  printf '  [5]  Desktop Claude      (claude.ai)\n'
+  printf '  [6]  Desktop ChatGPT     (chatgpt.com)\n'
+  printf '  [7]  Tailscale           (%s)\n' "$ts_state"
+  printf '  [8]  New Shell           (zsh)\n'
+  printf '  [q]  Close\n'
+  printf '\n'
+  printf '  Select [1-8, q]: '
+  read -rsn1 choice
+  printf '%s\n' "$choice"
+
+  case "$choice" in
+    1) exec gemini ;;
+    2) exec claude ;;
+    3) exec codex ;;
+    4)
+      setsid omarchy-launch-webapp https://gemini.google.com >/dev/null 2>&1 &
+      exit 0
+      ;;
+    5)
+      setsid omarchy-launch-webapp https://claude.ai >/dev/null 2>&1 &
+      exit 0
+      ;;
+    6)
+      setsid omarchy-launch-webapp https://chatgpt.com >/dev/null 2>&1 &
+      exit 0
+      ;;
+    7)
+      printf '\n'
+      if ! systemctl is-active --quiet tailscaled 2>/dev/null; then
+        sudo systemctl start tailscaled
+      fi
+      timeout 1 tailscale status 2>&1 || true
+      printf '\n  [u] Up  [d] Down  [b] Back: '
+      read -rsn1 tcmd
+      printf '%s\n' "$tcmd"
+      case "$tcmd" in
+        u|U) sudo tailscale up; ts_state="connected" ;;
+        d|D) sudo tailscale down; ts_state="off" ;;
+      esac
+      ;;
+    8) exec zsh -l ;;
+    q|Q|$'\e') exit 0 ;;
+  esac
+done

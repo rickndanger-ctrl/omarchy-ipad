@@ -1,0 +1,12 @@
+{
+  // Omarchy iPad Edition menu extensions
+  "ipad": {"icon":"","label":"iPad"},
+  "ipad.agents": {"icon":"󰚩","label":"AI Agents & Web Apps","description":"Gemini, Claude, Codex, Desktop Web Apps & Tailscale","action":"foot --app-id=omarchy-ipad-float -e /usr/local/bin/omarchy-ipad-agents"},
+  "ipad.record": {"icon":"󰑋","label":"Toggle Screen Recording","description":"Start or stop fullscreen screen recording","action":"/usr/local/bin/omarchy-ipad-record"},
+  "ipad.display": {"icon":"󰍹","label":"Display Fit"},
+  "ipad.display.auto": {"icon":"󰍹","label":"Fit iPad Window (Auto)","action":"hyprctl keyword monitor Virtual-1,preferred,auto,1"},
+  "ipad.display.1280": {"icon":"󰍹","label":"1280 × 800 @ 60","action":"hyprctl keyword monitor Virtual-1,1280x800@60,auto,1"},
+  "ipad.display.1024": {"icon":"󰍹","label":"1024 × 768 @ 60","action":"hyprctl keyword monitor Virtual-1,1024x768@60,auto,1"},
+  "ipad.tailscale": {"icon":"󰖂","label":"Toggle Tailscale","checked":"systemctl is-active --quiet tailscaled && timeout 0.5 tailscale status >/dev/null 2>&1","action":"if systemctl is-active --quiet tailscaled && timeout 0.5 tailscale status >/dev/null 2>&1; then sudo tailscale down; else sudo systemctl start tailscaled && omarchy-launch-floating-terminal-with-presentation sudo tailscale up; fi"},
+  "setup.region.timezone": {"icon":"","label":"Timezone","action":"exec omarchy-menu-timezone"}
+}

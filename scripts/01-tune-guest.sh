@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# 01-tune-guest.sh — Idempotent guest tuning for Omarchy / Arch ARM64 inside iPad UTM JIT v2
+# 01-tune-guest.sh — Idempotent guest tuning for Omarchy iPad Edition (v3) inside UTM
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_HYPR_LUA="$(cd "$SCRIPT_DIR/.." && pwd)/configs/hyprland.lua"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CONFIG_DIR="$REPO_ROOT/configs"
 
+SLIM=0
 WITH_AGENTS=0
-HYPR_LUA_SRC="$DEFAULT_HYPR_LUA"
+HYPR_LUA_SRC="$CONFIG_DIR/hyprland.lua"
 TARGET_USER="${SUDO_USER:-$USER}"
 
 usage() {
@@ -14,7 +16,8 @@ usage() {
 Usage: 01-tune-guest.sh [options]
 
 Options:
-  --with-agents           Install npm + Claude Code, Codex CLI, and Gemini CLI globally
+  --slim                  Purge 80+ bare-metal/desktop packages (~2.62 GiB) while protecting Omarchy & audio deps
+  --with-agents           Install npm + Claude Code, Codex CLI, Gemini CLI, and Gemini/Claude/ChatGPT web apps
   --hyprland-lua <path>   Path to hyprland.lua (default: ../configs/hyprland.lua)
   --user <username>       Target desktop user (default: $SUDO_USER or $USER)
   -h, --help              Show this help message
@@ -23,6 +26,10 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --slim)
+      SLIM=1
+      shift
+      ;;
     --with-agents)
       WITH_AGENTS=1
       shift
@@ -54,33 +61,171 @@ else
 fi
 
 TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+TARGET_UID="$(id -u "$TARGET_USER")"
 if [[ -z "$TARGET_HOME" || ! -d "$TARGET_HOME" ]]; then
   echo "Error: could not resolve home directory for user '$TARGET_USER'" >&2
   exit 1
 fi
 
-echo "==> [1/7] Installing VM guest agents & utilities..."
-PKGS=(spice-vdagent qemu-guest-agent tailscale)
+run_as_user() {
+  if [[ "$(id -un)" == "$TARGET_USER" ]]; then
+    "$@"
+  else
+    sudo -u "$TARGET_USER" "$@"
+  fi
+}
+
+echo "==> [1/10] Installing VM guest agents & PipeWire audio stack..."
+PKGS=(spice-vdagent qemu-guest-agent tailscale pipewire pipewire-pulse wireplumber)
 if [[ "$WITH_AGENTS" -eq 1 ]]; then
   PKGS+=(npm)
 fi
 $SUDO pacman -Sy --noconfirm
 $SUDO pacman -S --noconfirm --needed "${PKGS[@]}"
+$SUDO pacman -D --asexplicit pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
 
-# Leave tailscaled disabled at boot (zero boot overhead; enable manually when needed)
+# Leave tailscaled disabled at boot (zero boot overhead; toggle via Option+A or menu)
 $SUDO systemctl disable tailscaled.service >/dev/null 2>&1 || true
 
+if [[ "$SLIM" -eq 1 ]]; then
+  echo "==> [2/10] Purging bare-metal / desktop bloat packages (--slim)..."
+  CANDIDATES=(
+    qemu-user-static-binfmt
+    qemu-user-static
+    libreoffice-fresh
+    obsidian
+    ufw-docker
+    docker-compose
+    docker-buildx
+    docker
+    containerd
+    podman
+    superwhisper-bin
+    pi-coding-agent
+    fcitx5-table-extra
+    fcitx5-chinese-addons
+    qt6-webengine
+    libime
+    system-config-printer
+    cups
+    cups-filters
+    cups-pk-helper
+    bolt
+    bluez-tools
+    bluez-utils
+    bluez
+  )
+
+  SAFE_REMOVE=()
+  SKIPPED=()
+  for p in "${CANDIDATES[@]}"; do
+    if ! pacman -Qi "$p" >/dev/null 2>&1; then
+      SKIPPED+=("$p(not-installed)")
+      continue
+    fi
+    req="$(pacman -Qi "$p" | awk -F: '/Required By/{print $2}' | xargs)"
+    if [[ "$req" == "None" ]]; then
+      SAFE_REMOVE+=("$p")
+    else
+      all_in_cand=1
+      for r in $req; do
+        found=0
+        for c in "${CANDIDATES[@]}"; do
+          [[ "$r" == "$c" ]] && found=1 && break
+        done
+        [[ "$found" -eq 0 ]] && all_in_cand=0 && break
+      done
+      if [[ "$all_in_cand" -eq 1 ]]; then
+        SAFE_REMOVE+=("$p")
+      else
+        SKIPPED+=("$p(req-by:$req)")
+      fi
+    fi
+  done
+
+  echo "    Safe to remove: ${SAFE_REMOVE[*]:-none}"
+  echo "    Skipped: ${SKIPPED[*]:-none}"
+  if [[ "${#SAFE_REMOVE[@]}" -gt 0 ]]; then
+    $SUDO pacman -Rns --noconfirm "${SAFE_REMOVE[@]}"
+  fi
+
+  # Ensure PipeWire PulseAudio replacement stays installed & explicit
+  if ! pacman -Qi pipewire-pulse >/dev/null 2>&1; then
+    $SUDO pacman -S --noconfirm --needed pipewire-pulse
+    $SUDO pacman -D --asexplicit pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+  fi
+
+  ORPHANS="$(pacman -Qdtq || true)"
+  if [[ -n "$ORPHANS" ]]; then
+    PROTECTED_RE="^(wf-recorder|gpu-screen-recorder|ffmpeg|omacut|omaview|omawrite|omacalc|folio|spice-vdagent|qemu-guest-agent|tailscale|npm|nodejs|bluez-libs|google-chrome|hyprland|quickshell|pipewire|pipewire-pulse|wireplumber|grim|slurp|foot|claude|codex|gemini)$"
+    SAFE_ORPHANS=()
+    for o in $ORPHANS; do
+      if ! echo "$o" | grep -qE "$PROTECTED_RE"; then
+        SAFE_ORPHANS+=("$o")
+      fi
+    done
+    if [[ "${#SAFE_ORPHANS[@]}" -gt 0 ]]; then
+      echo "    Removing orphans: ${SAFE_ORPHANS[*]}"
+      $SUDO pacman -Rns --noconfirm "${SAFE_ORPHANS[@]}" || true
+    fi
+  fi
+else
+  echo "==> [2/10] Skipping package purge (pass --slim to reclaim ~2.62 GiB)"
+fi
+
 if [[ "$WITH_AGENTS" -eq 1 ]]; then
-  echo "==> [2/7] Installing AI coding CLIs globally via npm..."
+  echo "==> [3/10] Installing AI CLIs & Desktop Gemini / Claude / ChatGPT web apps..."
   # npm 12+ blocks postinstall scripts by default; @anthropic-ai/claude-code requires --allow-scripts
   $SUDO npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code || echo "WARN: @anthropic-ai/claude-code install failed"
   $SUDO npm install -g @openai/codex || echo "WARN: @openai/codex install failed"
   $SUDO npm install -g @google/gemini-cli || echo "WARN: @google/gemini-cli install failed"
+
+  APP_DIR="$TARGET_HOME/.local/share/applications"
+  $SUDO mkdir -p "$APP_DIR"
+
+  $SUDO tee "$APP_DIR/Gemini.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Version=1.0
+Name=Gemini
+Exec=omarchy-launch-webapp https://gemini.google.com
+StartupWMClass=chrome-gemini.google.com__-Default
+Terminal=false
+Type=Application
+Icon=omarchy-agent
+StartupNotify=true
+EOF
+
+  $SUDO tee "$APP_DIR/Claude.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Version=1.0
+Name=Claude
+Exec=omarchy-launch-webapp https://claude.ai
+StartupWMClass=chrome-claude.ai__-Default
+Terminal=false
+Type=Application
+Icon=omarchy-agent-claude
+StartupNotify=true
+EOF
+
+  $SUDO tee "$APP_DIR/ChatGPT.desktop" >/dev/null <<'EOF'
+[Desktop Entry]
+Version=1.0
+Name=ChatGPT
+Exec=omarchy-launch-webapp https://chatgpt.com
+StartupWMClass=chrome-chatgpt.com__-Default
+Terminal=false
+Type=Application
+Icon=chatgpt
+StartupNotify=true
+EOF
+
+  $SUDO chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.local"
+  run_as_user update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 else
-  echo "==> [2/7] Skipping AI coding CLIs (pass --with-agents to install)"
+  echo "==> [3/10] Skipping AI CLIs & web apps (pass --with-agents to install)"
 fi
 
-echo "==> [3/7] Configuring VirtIO I/O scheduler (none)..."
+echo "==> [4/10] Configuring VirtIO I/O scheduler (none)..."
 $SUDO mkdir -p /etc/udev/rules.d
 $SUDO tee /etc/udev/rules.d/60-virtio-scheduler.rules >/dev/null <<'EOF'
 ACTION=="add|change", KERNEL=="vd[a-z]", ATTR{queue/scheduler}="none"
@@ -88,7 +233,7 @@ EOF
 $SUDO udevadm control --reload-rules || true
 $SUDO udevadm trigger --subsystem-match=block || true
 
-echo "==> [4/7] Configuring VM sysctl parameters..."
+echo "==> [5/10] Configuring VM sysctl parameters..."
 $SUDO mkdir -p /etc/sysctl.d
 $SUDO tee /etc/sysctl.d/99-ipad-vm.conf >/dev/null <<'EOF'
 vm.swappiness=10
@@ -96,7 +241,6 @@ vm.dirty_writeback_centisecs=1500
 vm.dirty_ratio=20
 EOF
 
-# Comment out conflicting drop-ins that sort after or collide with 99-ipad-vm.conf
 if [[ -f /etc/sysctl.d/zz-omarchy-low-memory.conf ]]; then
   $SUDO sed -i -E 's/^(vm\.swappiness=)/# \1 (overridden by 99-ipad-vm.conf) /' /etc/sysctl.d/zz-omarchy-low-memory.conf
 fi
@@ -105,7 +249,7 @@ if [[ -f /etc/sysctl.d/99-omarchy-sysctl.conf ]]; then
 fi
 $SUDO sysctl --system >/dev/null 2>&1 || true
 
-echo "==> [5/7] Masking unnecessary bare-metal / laptop services..."
+echo "==> [6/10] Masking unnecessary bare-metal / laptop services..."
 MASK_UNITS=(
   plymouth-start.service
   plymouth-quit.service
@@ -131,7 +275,38 @@ for unit in "${MASK_UNITS[@]}"; do
 done
 $SUDO systemctl disable --now snapper-cleanup.timer snapper-timeline.timer >/dev/null 2>&1 || true
 
-echo "==> [6/7] Installing Hyprland iPad configuration..."
+echo "==> [7/10] Enabling socket-activated PipeWire + WirePlumber (virtio-sound-pci)..."
+USER_SYS_DIR="$TARGET_HOME/.config/systemd/user"
+for unit in pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service; do
+  if [[ -L "$USER_SYS_DIR/$unit" ]]; then
+    $SUDO rm -f "$USER_SYS_DIR/$unit"
+  fi
+done
+$SUDO mkdir -p "$USER_SYS_DIR/sockets.target.wants" "$USER_SYS_DIR/pipewire.service.wants"
+[[ -f /usr/lib/systemd/user/pipewire.socket ]] && $SUDO ln -sf /usr/lib/systemd/user/pipewire.socket "$USER_SYS_DIR/sockets.target.wants/pipewire.socket"
+[[ -f /usr/lib/systemd/user/pipewire-pulse.socket ]] && $SUDO ln -sf /usr/lib/systemd/user/pipewire-pulse.socket "$USER_SYS_DIR/sockets.target.wants/pipewire-pulse.socket"
+[[ -f /usr/lib/systemd/user/wireplumber.service ]] && $SUDO ln -sf /usr/lib/systemd/user/wireplumber.service "$USER_SYS_DIR/pipewire.service.wants/wireplumber.service"
+$SUDO chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config/systemd"
+
+if [[ -S "/run/user/$TARGET_UID/bus" ]]; then
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user daemon-reload || true
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user unmask pipewire.socket pipewire.service pipewire-pulse.socket pipewire-pulse.service wireplumber.service >/dev/null 2>&1 || true
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user enable --now pipewire.socket pipewire-pulse.socket >/dev/null 2>&1 || true
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user enable wireplumber.service >/dev/null 2>&1 || true
+  run_as_user env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" systemctl --user start pipewire.service wireplumber.service pipewire-pulse.service >/dev/null 2>&1 || true
+fi
+
+echo "==> [8/10] Installing iPad helper scripts into /usr/local/bin..."
+for helper in omarchy-ipad-agents omarchy-ipad-record; do
+  if [[ -f "$SCRIPT_DIR/$helper" ]]; then
+    $SUDO install -m 755 "$SCRIPT_DIR/$helper" "/usr/local/bin/$helper"
+  else
+    echo "WARN: $SCRIPT_DIR/$helper not found; skipping."
+  fi
+done
+
+echo "==> [9/10] Installing Hyprland, menu, bar/dock, Chrome flags & welcome cards..."
+# 9a. Hyprland Lua config
 if [[ -f "$HYPR_LUA_SRC" ]]; then
   HYPR_DIR="$TARGET_HOME/.config/hypr"
   $SUDO mkdir -p "$HYPR_DIR"
@@ -144,12 +319,82 @@ else
   echo "WARN: $HYPR_LUA_SRC not found; skipping hyprland.lua install."
 fi
 
-echo "==> [7/7] Cleaning caches and trimming free blocks..."
+# 9b. Custom iPad Omarchy menu extensions
+if [[ -f "$CONFIG_DIR/omarchy-menu.jsonc" ]]; then
+  EXT_DIR="$TARGET_HOME/.config/omarchy/extensions"
+  $SUDO mkdir -p "$EXT_DIR"
+  if [[ -f "$EXT_DIR/omarchy-menu.jsonc" && ! -f "$EXT_DIR/omarchy-menu.jsonc.orig" ]]; then
+    $SUDO cp -a "$EXT_DIR/omarchy-menu.jsonc" "$EXT_DIR/omarchy-menu.jsonc.orig"
+  fi
+  $SUDO cp "$CONFIG_DIR/omarchy-menu.jsonc" "$EXT_DIR/omarchy-menu.jsonc"
+fi
+
+# 9c. Lean iPad top bar + curated dock in shell.json
+SHELL_JSON="$TARGET_HOME/.config/omarchy/shell.json"
+SHELL_SNIPPET="$CONFIG_DIR/shell-bar-dock.json"
+if [[ -f "$SHELL_JSON" && -f "$SHELL_SNIPPET" ]]; then
+  if [[ ! -f "${SHELL_JSON}.orig" ]]; then
+    $SUDO cp -a "$SHELL_JSON" "${SHELL_JSON}.orig"
+  fi
+  $SUDO python3 - "$SHELL_JSON" "$SHELL_SNIPPET" <<'PYJSON'
+import json, sys
+
+shell_path, snippet_path = sys.argv[1], sys.argv[2]
+with open(shell_path, "r") as f:
+    cfg = json.load(f)
+with open(snippet_path, "r") as f:
+    snip = json.load(f)
+
+cfg.setdefault("bar", {}).setdefault("layout", {})
+cfg["bar"]["layout"]["centerEnd"] = snip["bar"]["layout"]["centerEnd"]
+cfg["bar"]["layout"]["right"] = snip["bar"]["layout"]["right"]
+cfg.setdefault("dock", {})
+cfg["dock"]["pinned"] = snip["dock"]["pinned"]
+
+with open(shell_path, "w") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PYJSON
+fi
+
+# 9d. Low-RAM VirGL flags for Chrome & Chromium web apps
+if [[ -f "$CONFIG_DIR/chrome-flags.conf" ]]; then
+  $SUDO cp "$CONFIG_DIR/chrome-flags.conf" "$TARGET_HOME/.config/chrome-flags.conf"
+  $SUDO cp "$CONFIG_DIR/chrome-flags.conf" "$TARGET_HOME/.config/chromium-flags.conf"
+fi
+
+# 9e. Omarchy iPad Edition welcome cards in notifications/live.json
+LIVE_JSON="$TARGET_HOME/.local/state/omarchy/notifications/live.json"
+if [[ -f "$LIVE_JSON" ]]; then
+  $SUDO python3 - "$LIVE_JSON" <<'PYNOTIF'
+import json, sys
+
+p = sys.argv[1]
+with open(p, "r") as f:
+    items = json.load(f)
+
+if isinstance(items, list):
+    if len(items) >= 1 and isinstance(items[0], dict):
+        items[0]["summary"] = "Omarchy iPad Edition"
+        items[0]["body"] = "Option + Space for Menu \u00b7 Option + Return for Terminal\nOption + A for AI Agents \u00b7 Option + R to Record Screen"
+    if len(items) >= 2 and isinstance(items[1], dict):
+        items[1]["summary"] = "AI Agents Ready"
+        items[1]["body"] = "Claude Code, Codex, and Gemini CLI are pre-installed.\nPress Option + A or run claude / codex / gemini."
+        items[1]["execArgv"] = "[\"foot\",\"--app-id=omarchy-ipad-float\",\"-e\",\"/usr/local/bin/omarchy-ipad-agents\"]"
+    with open(p, "w") as f:
+        json.dump(items, f, separators=(",", ":"))
+PYNOTIF
+fi
+
+$SUDO chown -R "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.config" "$TARGET_HOME/.local"
+
+echo "==> [10/10] Cleaning caches and trimming free blocks..."
 $SUDO pacman -Scc --noconfirm >/dev/null 2>&1 || true
 if command -v npm >/dev/null 2>&1; then
   $SUDO npm cache clean --force >/dev/null 2>&1 || true
   $SUDO rm -rf "$TARGET_HOME/.npm"
 fi
+$SUDO rm -rf "$TARGET_HOME/.cache/thumbnails/"* "$TARGET_HOME/.bash_history" "$TARGET_HOME/.zsh_history" 2>/dev/null || true
 $SUDO fstrim -v / || true
 sync
 

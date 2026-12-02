@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 02-package-utm.sh — Package a tuned QCOW2 disk + EFI vars into an Apple Metal UTM v2 bundle
+# 02-package-utm.sh — Package a tuned QCOW2 disk + EFI vars into an Omarchy iPad Edition (v3) UTM bundle
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,7 +8,7 @@ TEMPLATE_PLIST="$(cd "$SCRIPT_DIR/.." && pwd)/configs/config.plist.template"
 DISK_IN=""
 EFI_IN=""
 OUT_UTM=""
-VM_NAME="Omarchy iPad JIT v2"
+VM_NAME="Omarchy iPad Edition"
 RAM_MB="2560"
 CPUS="4"
 JIT_MB="128"
@@ -23,7 +23,7 @@ Required:
   --out <path>        Output .utm bundle path
 
 Options:
-  --name <string>     VM display name inside UTM (default: "Omarchy iPad JIT v2")
+  --name <string>     VM display name inside UTM (default: "Omarchy iPad Edition")
   --ram <MB>          Guest RAM in MiB (default: 2560 for 6 GB iPads; use 4096 on 8-16 GB M-series)
   --cpus <N>          Virtual CPU cores (default: 4)
   --jit-mb <MB>       TCG JIT code cache size in MiB (default: 128; split-WX uses 2x virtual size)
@@ -142,4 +142,4 @@ echo "  VM Name:    $VM_NAME"
 echo "  VM UUID:    $VM_UUID"
 echo "  Drive UUID: $DRIVE_UUID"
 echo "  MAC Addr:   $MAC_ADDR"
-echo "  Hardware:   virtio-gpu-gl-pci | ${CPUS} vCPU | ${RAM_MB} MiB RAM | ${JIT_MB} MiB JIT cache"
+echo "  Hardware:   virtio-gpu-gl-pci | virtio-sound-pci | ${CPUS} vCPU | ${RAM_MB} MiB RAM | ${JIT_MB} MiB JIT cache"

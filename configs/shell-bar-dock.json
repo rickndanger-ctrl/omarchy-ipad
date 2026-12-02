@@ -1,0 +1,39 @@
+{
+  "bar": {
+    "layout": {
+      "centerEnd": [
+        {
+          "id": "omarchy.system-update"
+        }
+      ],
+      "right": [
+        {
+          "id": "omarchy.tray"
+        },
+        {
+          "id": "omarchy.agents"
+        },
+        {
+          "id": "omarchy.audio"
+        },
+        {
+          "id": "omarchy.network"
+        },
+        {
+          "id": "omarchy.monitor"
+        }
+      ]
+    }
+  },
+  "dock": {
+    "pinned": [
+      "folio",
+      "omarchy-terminal",
+      "omarchy-agent",
+      "omarchy-browser",
+      "omawrite",
+      "omacalc",
+      "omacut"
+    ]
+  }
+}

@@ -109,7 +109,12 @@
 		<false/>
 	</dict>
 	<key>Sound</key>
-	<array/>
+	<array>
+		<dict>
+			<key>Hardware</key>
+			<string>virtio-sound-pci</string>
+		</dict>
+	</array>
 	<key>System</key>
 	<dict>
 		<key>Architecture</key>
